@@ -3,6 +3,9 @@
 对应 PRD《市场大盘云图前后端开发技术方案 V1.0》§7.1 / §7.2：
 - GET /api/market-cloud/overview  行情云图概览（一次拉全市场分组树）
 - GET /api/market-cloud/filters   左侧筛选树（一级/二级分组 + 数量/规模/均涨）
+- GET /api/market-cloud/item      单标的详情（日 K + 同分组排行）
+- GET /api/market-cloud/view-stats A 股各快捷视图涨跌统计（左栏每行均值）
+- GET /api/market-cloud/trends   同分组迷你走势（排行 sparkline）
 
 返回遵循项目统一外壳 ``{data, error, error_code}``；``data`` 内除 PRD 字段外
 另带 ``source`` / ``asOf`` / ``stale`` 三性字段，前端据此渲染延迟徽章。
@@ -24,6 +27,7 @@ from fastapi import APIRouter, Query
 
 from backend.app.core.errors import ErrorCode, api_error, bad_request, pack_success
 from backend.app.datasource import market_cloud
+from backend.app.datasource import market_cloud_ext
 from backend.app.datasource.utils import now_text
 
 logger = logging.getLogger(__name__)
@@ -41,6 +45,23 @@ def _truthy_refresh(value: Optional[str]) -> bool:
     if text in ("1", "true", "force", "yes"):
         return True
     return text.startswith("force")
+
+def _reason(exc: Exception) -> str:
+    """错误原因短文案。
+
+    连接级失败（首屏分页未取到）对用户只说「连接失败」，不暴露内部类名；
+    其余异常保留类型名，便于按日志定位（与项目其它路由口径一致）。
+
+    Args:
+        exc: 路由捕获到的异常。
+
+    Returns:
+        str: 用于拼接中文提示的短原因。
+    """
+    if isinstance(exc, market_cloud.MarketCloudUpstreamError):
+        return "连接失败"
+    return type(exc).__name__
+
 
 router = APIRouter(prefix="/api/market-cloud", tags=["大盘云图"])
 
@@ -142,7 +163,7 @@ def market_cloud_overview(
         logger.exception("大盘云图概览取数失败 market=%s", market)
         return api_error(
             ErrorCode.UPSTREAM_ERROR,
-            f"行情源暂时不可用（{type(exc).__name__}），请稍后重试",
+            f"行情源暂时不可用（{_reason(exc)}），请稍后重试",
         )
 
     caliber = (
@@ -182,7 +203,7 @@ def market_cloud_filters(
         logger.exception("大盘云图筛选树取数失败 market=%s", market)
         return api_error(
             ErrorCode.UPSTREAM_ERROR,
-            f"筛选树暂时不可用（{type(exc).__name__}），请稍后重试",
+            f"筛选树暂时不可用（{_reason(exc)}），请稍后重试",
         )
 
     return pack_success(
@@ -225,7 +246,7 @@ def market_cloud_item(
         logger.exception("大盘云图单标的取数失败 market=%s code=%s", market, target)
         return api_error(
             ErrorCode.UPSTREAM_ERROR,
-            f"标的详情暂时不可用（{type(exc).__name__}），请稍后重试",
+            f"标的详情暂时不可用（{_reason(exc)}），请稍后重试",
         )
 
     if data is None:
@@ -236,6 +257,100 @@ def market_cloud_item(
         "eastmoney_clist",
         f"标的详情与同分组排行（前 {market_cloud._RANKING_LIMIT} 条）",
         data.get("asOf") or now_text(),
+        "快照",
+        False,
+    )
+
+
+_MAX_VIEW_STATS_CODES = 200
+
+
+@router.get("/view-stats")
+def market_cloud_view_stats(
+    market: str = Query("stock", description="仅支持 stock（快捷视图为 A 股口径）"),
+    period: Optional[str] = Query(None, description="day/week/month/year，非法值回退 day"),
+    codes: Optional[str] = Query(None, description="自选代码，逗号分隔，最多 200 个"),
+) -> Dict[str, Any]:
+    """A 股各快捷视图的涨跌统计（对标站点左栏每行均值）。
+
+    Args:
+        market: 市场枚举。
+        period: 涨跌周期。
+        codes: 自选代码列表，用于计算「自选」行。
+
+    Returns:
+        Dict[str, Any]: 统一响应结构；``data.views`` 为各视图统计，
+        指数成分名录尚未缓存时对应视图为 None 并列入 ``data.pending``。
+    """
+    invalid = _market_or_none(market)
+    if invalid is not None:
+        return invalid
+    if market != "stock":
+        return bad_request("view-stats 仅支持 market=stock")
+
+    wanted = [c.strip() for c in (codes or "").split(",") if c.strip()][:_MAX_VIEW_STATS_CODES]
+    try:
+        data = market_cloud_ext.view_stats(period, wanted)
+    except Exception as exc:  # noqa: BLE001 - 上游异常统一转为可读错误
+        logger.exception("大盘云图视图统计失败 market=%s", market)
+        return api_error(
+            ErrorCode.UPSTREAM_ERROR,
+            f"视图统计暂时不可用（{_reason(exc)}），请稍后重试",
+        )
+
+    return pack_success(
+        data,
+        "eastmoney_clist",
+        "按整市场快照汇总的各视图平均涨跌幅与涨跌家数",
+        data.get("asOf") or now_text(),
+        "快照",
+        False,
+    )
+
+
+@router.get("/trends")
+def market_cloud_trends(
+    market: str = Query("stock", description="stock/etf/convertible/hk"),
+    codes: str = Query(..., description="标的代码，逗号分隔，最多 50 个"),
+) -> Dict[str, Any]:
+    """同分组迷你走势（近 20 个交易日收盘，供排行 sparkline）。
+
+    Args:
+        market: 市场枚举。
+        codes: 标的代码列表。
+
+    Returns:
+        Dict[str, Any]: 统一响应结构；``data.items`` 为 ``{code: [收盘…]}``，
+        取数失败的代码值为 None。
+    """
+    invalid = _market_or_none(market)
+    if invalid is not None:
+        return invalid
+
+    wanted = [c.strip() for c in (codes or "").split(",") if c.strip()]
+    if not wanted:
+        return bad_request("codes 不能为空")
+
+    try:
+        items = market_cloud_ext.mini_trends(market, wanted)
+    except Exception as exc:  # noqa: BLE001 - 上游异常统一转为可读错误
+        logger.exception("大盘云图迷你走势取数失败 market=%s", market)
+        return api_error(
+            ErrorCode.UPSTREAM_ERROR,
+            f"迷你走势暂时不可用（{_reason(exc)}），请稍后重试",
+        )
+
+    return pack_success(
+        {
+            "market": market,
+            "bars": market_cloud_ext.MINI_TREND_BARS,
+            "items": items,
+            "ok": sum(1 for v in items.values() if v),
+            "total": len(items),
+        },
+        "eastmoney_kline",
+        f"近 {market_cloud_ext.MINI_TREND_BARS} 个交易日收盘价（前复权）",
+        now_text(),
         "快照",
         False,
     )

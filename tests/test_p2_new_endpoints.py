@@ -13,7 +13,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime  # 第十轮 C17：去掉未用的 date/timedelta
+from datetime import datetime, timedelta  # 2026-12-06：走势用例需相对今天推导日期
 
 import pytest
 
@@ -89,16 +89,24 @@ class TestTrendSeries:
     """R13：走势点数 = 快照数，断点即休市，禁止补零。"""
 
     def test_points_equal_files_and_no_fill(self, snap_dir, monkeypatch):
-        """3 个快照 → 3 个点；缺失日期不得补零（不生成中间点）。"""
+        """3 个快照 → 3 个点；缺失日期不得补零（不生成中间点）。
+
+        快照日期必须**相对今天**推导：`load_trend(days=N)` 的窗口锚点是 `today_bj()`，
+        写死日期的用例会随时间推移滑出窗口而假失败（2026-12-06 实测：写死 11-03 后
+        距今天超 30 天，被 cutoff 过滤，只剩 1 点）。
+        """
         _fake_analysis(monkeypatch)
-        for day in ("2026-11-03", "2026-11-04", "2026-11-06"):
-            portfolio_trend.take_snapshot(day)
+        today = portfolio_trend.today_bj()
+        days = [today - timedelta(days=5), today - timedelta(days=2), today]
+        gap_day = (today - timedelta(days=1)).isoformat()
+        for day in days:
+            portfolio_trend.take_snapshot(day.isoformat())
         data = portfolio_trend.load_trend(days=30)
         points = data.get("items") or []
         assert len(points) == 3
-        assert [p["date"] for p in points] == ["2026-11-03", "2026-11-04", "2026-11-06"]
-        # 11-05 无快照，序列中不得出现补零点
-        assert all(p["date"] != "2026-11-05" for p in points)
+        assert [p["date"] for p in points] == [d.isoformat() for d in days]
+        # 缺失的那一天无快照，序列中不得出现补零点
+        assert all(p["date"] != gap_day for p in points)
         assert data.get("count") == 3
 
     def test_empty_state_has_hint(self, snap_dir):

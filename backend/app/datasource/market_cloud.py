@@ -18,8 +18,12 @@
       行业缺失的标的一律进「未分类」，与「一级兜底」策略一致。
     - ETF：一级 = 资产类别（宽基/行业/跨境/策略/主题/商品/债券/货币），
       二级 = 名称中 ETF 之前的主体（跟踪指数或细分主题）。
-    - 可转债：一级 = 价格带（§6.5），二级 = 信用评级；上游不提供评级，统一「未评级」。
+    - 可转债：一级 = 价格带（§6.5，名称带价格范围），二级 = 信用评级
+      （东财数据中心 ``RPT_BOND_CB_LIST.RATING``，见 :mod:`market_cloud_ext`）。
     - 港股：一级 = 恒生行业（f100），二级 = 同一级兜底（上游无二级字段）。
+
+增量数据（评级、较昨日同期、迷你走势、各市场日 K、视图统计）在
+:mod:`backend.app.datasource.market_cloud_ext`，本模块只做挂钩。
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from backend.app import config
 from backend.app.core import cache, netfix
 from backend.app.datasource import utils
+from backend.app.datasource import market_cloud_ext as ext
 from backend.app.datasource.sw_industry import UNCLASSIFIED, l1_of, l2_of
 
 logger = logging.getLogger(__name__)
@@ -144,7 +149,17 @@ SORT_KEYS = (
 # =============================================================
 # 一、抓取
 # =============================================================
-def _fetch_page(fs: str, page: int) -> Dict[str, Any]:
+class MarketCloudUpstreamError(RuntimeError):
+    """行情源不可用（首屏分页未取到）。
+
+    与「真实为空」严格区分（项目「空/错分离」原则）：上游连接失败不得伪装成
+    ``total=0`` 的成功响应——否则界面只显示一张无说明的空图。抛出后由
+    :func:`cache.get_or_load` 先尝试磁盘旧快照兜底，没有旧值再由路由层转成
+    ``UPSTREAM_ERROR``。
+    """
+
+
+def _fetch_page(fs: str, page: int) -> Optional[Dict[str, Any]]:
     """抓取单页行情列表。
 
     Args:
@@ -152,7 +167,8 @@ def _fetch_page(fs: str, page: int) -> Dict[str, Any]:
         page: 页码，从 1 开始。
 
     Returns:
-        Dict[str, Any]: 原始 JSON 的 ``data`` 段；失败时返回 ``{}``。
+        Optional[Dict[str, Any]]: 原始 JSON 的 ``data`` 段；请求失败时返回 ``None``
+        （与「请求成功但 data 为空」的 ``{}`` 区分）。
     """
     params = {
         "pn": page,
@@ -181,7 +197,7 @@ def _fetch_page(fs: str, page: int) -> Dict[str, Any]:
             logger.warning("云图分页失败 fs=%s page=%s attempt=%s: %s",
                            fs, page, attempt + 1, exc)
     logger.debug("云图分页彻底失败 fs=%s page=%s: %s", fs, page, last)
-    return {}
+    return None
 
 
 def _fetch_all(market: str) -> Dict[str, Any]:
@@ -192,12 +208,17 @@ def _fetch_all(market: str) -> Dict[str, Any]:
 
     Returns:
         Dict[str, Any]: ``{raw, total, pages_expected, pages_ok, as_of}``。
+
+    Raises:
+        MarketCloudUpstreamError: 首屏分页请求失败（行情源不可用，非真实为空）。
     """
     spec = MARKET_SPECS[market]
     fs = spec["fs"]
     as_of = utils.now_text()
 
     first = _fetch_page(fs, 1)
+    if first is None:
+        raise MarketCloudUpstreamError(f"行情源首屏分页失败 market={market}")
     diff = first.get("diff") or []
     total = int(first.get("total") or 0)
     if not diff or total <= 0:
@@ -210,7 +231,7 @@ def _fetch_all(market: str) -> Dict[str, Any]:
         with ThreadPoolExecutor(max_workers=_WORKERS) as pool:
             results = list(pool.map(lambda p: _fetch_page(fs, p), range(2, pages + 1)))
         for chunk in results:
-            rows = chunk.get("diff") or []
+            rows = (chunk or {}).get("diff") or []
             if rows:
                 raw.extend(rows)
                 ok += 1
@@ -250,19 +271,32 @@ def _round2(value: Optional[float]) -> Optional[float]:
     return None if value is None else round(value, 2)
 
 
+_CB_BANDS: Sequence[Tuple[str, float, Optional[float]]] = (
+    ("债性区（<110）", 0.0, 110.0),
+    ("平衡区（110–120）", 110.0, 120.0),
+    ("偏股区（120–130）", 120.0, 130.0),
+    ("股性区（130–150）", 130.0, 150.0),
+    ("高价区（≥150）", 150.0, None),
+)
+_NO_PRICE_BAND = "无价格"
+
+
 def _price_band(price: Optional[float]) -> str:
-    """可转债价格带（PRD §6.5）。"""
+    """可转债价格带（PRD §6.5），名称带价格范围，与对标站点一致。"""
     if price is None:
-        return "无价格"
-    if price < 110:
-        return "债性区"
-    if price < 120:
-        return "平衡区"
-    if price < 130:
-        return "偏股区"
-    if price < 150:
-        return "股性区"
-    return "高价区"
+        return _NO_PRICE_BAND
+    for label, lower, upper in _CB_BANDS:
+        if price >= lower and (upper is None or price < upper):
+            return label
+    return _CB_BANDS[-1][0]
+
+
+def _band_rank(label: str) -> int:
+    """价格带排序序号（按价格升序），未知名称排最后。"""
+    for index, (name, _, _) in enumerate(_CB_BANDS):
+        if name == label:
+            return index
+    return len(_CB_BANDS)
 
 
 # ETF 资产类别关键词（顺序即优先级，命中即停）
@@ -356,8 +390,9 @@ def _to_item(raw: Dict[str, Any], market: str) -> Optional[Dict[str, Any]]:
         extra = {"estimated": False, "turnoverRate": turnover_rate}
         scale = mcap_total
     elif market == "convertible":
-        l1, l2 = _price_band(price), "未评级"
-        extra = {"estimated": False, "turnoverRate": turnover_rate}
+        l1, l2 = _price_band(price), ext.cb_rating_of(code)
+        extra = {"estimated": False, "turnoverRate": turnover_rate,
+                 "rating": l2 if l2 != "未评级" else None}
         scale = mcap_total
     elif market == "hk":
         base = (str(industry).strip() if industry not in (None, "-", "") else UNCLASSIFIED)
@@ -519,6 +554,8 @@ _UNSUPPORTED_VIEWS = {
 # 中证A500 走上游中证指数名录（akshare 封装，500 只，月频更新 → 12 小时缓存）。
 _INDEX_BOARD = {"hs300": "BK0500"}
 _INDEX_CSINDEX = {"a500": "000510"}
+# 视图中文名（提示文案用；未登记的键原样显示，不暴露内部键给用户）
+_VIEW_LABELS = {"watchlist": "自选", "hs300": "沪深300", "a500": "中证A500"}
 
 
 def _members_from_board(board: str) -> frozenset:
@@ -526,7 +563,7 @@ def _members_from_board(board: str) -> frozenset:
     codes = set()
     page = 1
     while page <= 12:
-        data = _fetch_page(f"b:{board}", page)
+        data = _fetch_page(f"b:{board}", page) or {}
         rows = data.get("diff") or []
         if not rows:
             break
@@ -583,10 +620,12 @@ def index_members(view: str) -> frozenset:
 
 # 上游口径局限（随响应下发，前端在「数据来源与口径」处展示）
 _MARKET_NOTES = {
-    "etf": "上游 ETF 板块仅覆盖股票型/货币型/跨境/商品型四类，债券型 ETF 不在其中，债券分组本轮空缺。",
-    "convertible": "上游不提供可转债信用评级，二级分组统一归入「未评级」；一级按 PRD §6.5 价格带划分。",
+    "etf": "上游 ETF 行情板块仅覆盖股票型/货币型/跨境/商品型四类，债券型 ETF 板块编码"
+           "尚未核实，债券分组暂无数据；默认隐藏债券与货币两类（与对标站点一致）。",
     "hk": "上游港股仅提供恒生行业一级分类，无细分行业，二级按一级兜底。",
 }
+# ETF 默认隐藏的一级分组（对标站点「已选 7」：债券、货币默认不展示）
+_DEFAULT_HIDDEN_GROUPS: Dict[str, Tuple[str, ...]] = {"etf": ("债券", "货币")}
 
 
 def _filter_items(items: Iterable[Dict[str, Any]], *, market: str, view: str,
@@ -690,6 +729,9 @@ def snapshot(market: str, force: bool = False) -> Dict[str, Any]:
 
     Returns:
         Dict[str, Any]: ``{items, total, pages_*, as_of}``。
+
+    Raises:
+        MarketCloudUpstreamError: 回源失败且磁盘上没有任何旧快照可兜底。
     """
     key = f"market_cloud:snapshot:{market}"
     if force:
@@ -739,12 +781,28 @@ def _clean(items: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 
-def _summary(items: Sequence[Dict[str, Any]], area_metric: str) -> Dict[str, Any]:
+# 快照超过该秒数未刷新即视为陈旧：正常每 60 秒回源一次，留 5 倍余量；
+# 行情源不可用时回吐的是磁盘上最后一次成功快照，必须让界面看得出来。
+_STALE_AFTER_SECONDS = 300
+
+
+def _snapshot_age_seconds(as_of: Optional[str]) -> Optional[float]:
+    """快照数据时间距现在的秒数；``as_of`` 缺失或无法解析时返回 None（不伪造）。"""
+    stamp = utils.parse_datetime(str(as_of or ""))
+    now = utils.parse_datetime(utils.now_text())
+    if stamp is None or now is None:
+        return None
+    return (now - stamp).total_seconds()
+
+
+def _summary(items: Sequence[Dict[str, Any]], area_metric: str,
+             turnover_diff: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """汇总统计（§7.1 summary）。
 
     成交额在市值口径下取各标的成交额之和；面积口径本身为成交额时同值。
-    ``turnoverDiff`` 需要「昨日同期」数据，上游 clist 不提供，按项目红线
-    输出 ``None``（前端显示 --），不用常量冒充。
+    ``turnover_diff`` 为 :func:`market_cloud_ext.turnover_diff` 的结果（仅 A 股有值）；
+    上游失败或日期不匹配时传 None，``turnoverDiff`` 输出 None（前端显示 --），
+    不用常量冒充。
     """
     up = flat = down = 0
     total_pct = 0.0
@@ -763,6 +821,7 @@ def _summary(items: Sequence[Dict[str, Any]], area_metric: str) -> Dict[str, Any
                 flat += 1
         if isinstance(it.get("turnover"), (int, float)):
             turnover += float(it["turnover"])
+    diff = turnover_diff or {}
     return {
         "up": up,
         "flat": flat,
@@ -770,8 +829,12 @@ def _summary(items: Sequence[Dict[str, Any]], area_metric: str) -> Dict[str, Any
         "avgPct": round(total_pct / sample, 2) if sample else None,
         "turnover": round(turnover, 2),
         "turnoverUnit": "亿元",
-        "turnoverDiff": None,
-        "turnoverDiffUnit": "亿元",
+        "turnoverDiff": diff.get("value"),
+        "turnoverDiffUnit": diff.get("unit", "亿元"),
+        "turnoverDiffLabel": diff.get("label"),
+        "turnoverDiffAsOf": (
+            f"{diff['date']} {diff['clock']}" if diff.get("date") and diff.get("clock") else None
+        ),
         "count": len(items),
     }
 
@@ -851,7 +914,7 @@ def overview(
         members = index_members(view_value)
         if not members:
             notice = (
-                f"「{_UNSUPPORTED_VIEWS.get(view_value, view_value)}」成分名录暂不可用，"
+                f"「{_VIEW_LABELS.get(view_value, view_value)}」成分名录暂不可用，"
                 "本轮按全市场返回，已在界面标注。"
             )
             notes_extra.append(f"{view_value} 成分名录拉取失败")
@@ -870,11 +933,20 @@ def overview(
 
     session, session_text, realtime = _session_of(spec["calendar"], snap["as_of"])
     missing = snap.get("missing_pages") or 0
+    # 行情源不可用时快照回源失败，会回吐磁盘上最后一次成功快照：按数据时间判定陈旧，
+    # 让界面打延迟徽章并说明原因，而不是把几小时前（甚至几天前）的数值当作当前行情。
+    age = _snapshot_age_seconds(snap.get("as_of"))
+    aged = age is not None and age > _STALE_AFTER_SECONDS
     notes = []
     if missing:
         notes.append(
             f"本次抓取 {snap['pages_ok']}/{snap['pages_expected']} 页成功，"
             f"缺失 {missing} 页，快照不完整，已标注延迟。"
+        )
+    if aged:
+        notes.append(
+            f"展示的是 {snap['as_of']} 的快照，已 {int(age // 60)} 分钟未能刷新"
+            "（行情源暂时不可用，数值可能滞后）。"
         )
     if _MARKET_NOTES.get(market):
         notes.append(_MARKET_NOTES[market])
@@ -889,7 +961,7 @@ def overview(
         "session": session,
         "sessionText": session_text,
         "isRealtime": realtime,
-        "stale": bool(missing),
+        "stale": bool(missing) or aged,
         "source": "eastmoney_clist",
         "sourceNote": "；".join(notes) if notes else None,
         "areaMetric": metric,
@@ -901,7 +973,13 @@ def overview(
             "downColor": "#12b146",
             "period": period_value,
         },
-        "summary": _summary(picked, metric),
+        "summary": _summary(
+            picked, metric,
+            turnover_diff=(ext.turnover_diff() if market == "stock" else None),
+        ),
+        "defaultHiddenGroups": [
+            _code_for(market, name) for name in _DEFAULT_HIDDEN_GROUPS.get(market, ())
+        ],
         "groups": groups,
         "period": period_value,
         "view": view_value,
@@ -938,6 +1016,11 @@ def filters_tree(market: str) -> Dict[str, Any]:
             }
             for child in group["children"]
         ]
+        if market == "convertible":
+            # 可转债二级 = 信用评级，按评级从高到低排列（AAA → A及以下 → 未评级）
+            children.sort(key=lambda node: ext.CB_RATING_BUCKETS.index(node["name"])
+                          if node["name"] in ext.CB_RATING_BUCKETS
+                          else len(ext.CB_RATING_BUCKETS))
         nodes.append({
             "code": group["level1Code"],
             "name": group["level1"],
@@ -947,6 +1030,9 @@ def filters_tree(market: str) -> Dict[str, Any]:
             "totalScale": group["totalScale"],
             "children": children,
         })
+    if market == "convertible":
+        # 价格带按价格升序排列（债性区 → 高价区），与对标站点筛选面板一致
+        nodes.sort(key=lambda node: _band_rank(node["name"]))
     return {
         "market": market,
         "areaMetric": metric,
@@ -977,25 +1063,8 @@ def _moving_average(values: Sequence[Optional[float]], window: int) -> List[Opti
     return out
 
 
-def _kline_of(market: str, code: str) -> Optional[Dict[str, Any]]:
-    """取近 60 个交易日日 K（仅 A 股已接入）。
-
-    Args:
-        market: 市场键。
-        code: 标的代码。
-
-    Returns:
-        Optional[Dict[str, Any]]: §6.8 kline 结构；未接入或取数失败返回 None。
-    """
-    if market != "stock":
-        return None
-    try:
-        from backend.app.datasource import ashare
-
-        rows = ashare.get_kline(code, "daily", "qfq", _KLINE_BARS)
-    except Exception as exc:  # noqa: BLE001 - K 线缺失不整体报错（§7.3）
-        logger.warning("云图单标的 K 线取数失败 code=%s：%s", code, type(exc).__name__)
-        return None
+def _kline_from_rows(rows: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """把日 K 行（date/open/close/high/low/volume）组装成 §6.8 kline 结构。"""
     if not rows:
         return None
     closes = [utils.to_float(r.get("close")) for r in rows]
@@ -1008,6 +1077,33 @@ def _kline_of(market: str, code: str) -> Optional[Dict[str, Any]]:
         "volume": [utils.to_float(r.get("volume")) for r in rows],
         "ma": {"ma5": _moving_average(closes, 5), "ma10": _moving_average(closes, 10)},
     }
+
+
+def _kline_of(market: str, code: str) -> Optional[Dict[str, Any]]:
+    """取近 60 个交易日日 K。
+
+    A 股沿用 :mod:`ashare` 多源回退链路；ETF / 可转债 / 港股走
+    :func:`market_cloud_ext.kline_rows`（东财 kline，按 secid 区分市场）。
+    美股尚未接入。
+
+    Args:
+        market: 市场键。
+        code: 标的代码。
+
+    Returns:
+        Optional[Dict[str, Any]]: §6.8 kline 结构；未接入或取数失败返回 None。
+    """
+    if market == "stock":
+        try:
+            from backend.app.datasource import ashare
+
+            rows = ashare.get_kline(code, "daily", "qfq", _KLINE_BARS)
+        except Exception as exc:  # noqa: BLE001 - K 线缺失不整体报错（§7.3）
+            logger.warning("云图单标的 K 线取数失败 code=%s：%s", code, type(exc).__name__)
+            return None
+    else:
+        rows = ext.kline_rows(market, code, _KLINE_BARS)
+    return _kline_from_rows(rows or [])
 
 
 def _rank_value(item: Dict[str, Any], key: str) -> Any:
@@ -1034,7 +1130,10 @@ def item_detail(market: str, code: str, sort_by: Optional[str] = None) -> Option
     if target is None:
         return None
 
-    peers = [x for x in snap["items"] if x["_l1"] == target["_l1"]]
+    # 同分组 = 与该标的同一二级分组（对标站点悬浮卡的「一级 - 二级 涨N 跌M」与排行口径）；
+    # 二级与一级同名（港股等无二级字段的市场）时，同一级即同一组。
+    peers = [x for x in snap["items"]
+             if x["_l1"] == target["_l1"] and x["_l2"] == target["_l2"]]
     up, flat, down, avg = _group_stat(peers)
     key = sort_by if sort_by in SORT_KEYS else "changePct"
 
@@ -1060,16 +1159,19 @@ def item_detail(market: str, code: str, sort_by: Optional[str] = None) -> Option
         for x in ranked[:_RANKING_LIMIT]
     ]
 
+    kline = _kline_of(market, code)
     notes = []
-    if market != "stock":
-        notes.append("该市场日 K 线尚未接入，K 线区按空态展示")
-    notes.append("同分组迷你走势需逐票历史行情，本轮未接入，排行列表以「--」展示")
+    if kline is None:
+        notes.append("日 K 线暂不可用（该市场未接入或上游取数失败），K 线区按空态展示")
+    if market == "us":
+        notes.append("美股日 K 尚未接入")
+    notes.append("同分组迷你走势按需加载（/api/market-cloud/trends），返回前排行列表显示 --")
 
     return {
         "item": {k: v for k, v in target.items() if not k.startswith("_")},
         "groupPath": {"level1": target["_l1"], "level2": target["_l2"]},
         "groupStat": {"up": up, "flat": flat, "down": down, "avgPct": avg, "count": len(peers)},
-        "kline": _kline_of(market, code),
+        "kline": kline,
         "ranking": ranking,
         "sortBy": key,
         "sourceNote": "；".join(notes),

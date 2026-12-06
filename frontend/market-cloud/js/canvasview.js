@@ -127,6 +127,34 @@
   function band(alpha) {
     return isLight() ? 'rgba(255,255,255,' + alpha + ')' : 'rgba(8,10,14,' + alpha + ')';
   }
+  /* 把 CSS 颜色（#hex 或 rgb()）转成带透明度的 rgba() */
+  function rgba(color, alpha) {
+    var c = String(color || '').trim();
+    if (c.charAt(0) === '#') {
+      var hex = c.slice(1);
+      if (hex.length === 3) hex = hex.split('').map(function (x) { return x + x; }).join('');
+      var n = parseInt(hex.slice(0, 6), 16);
+      return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+    }
+    var m = c.match(/rgba?\(([^)]+)\)/);
+    if (m) {
+      var p = m[1].split(',').map(function (x) { return parseFloat(x); });
+      return 'rgba(' + Math.round(p[0]) + ',' + Math.round(p[1]) + ',' + Math.round(p[2]) + ',' + alpha + ')';
+    }
+    return c;
+  }
+  function statEnabled() {
+    return (typeof STATE === 'undefined') || STATE.settings.showGroupStat !== false;
+  }
+  /* 一级标题带底色跟随组方向：涨组用涨色、跌组用跌色（按涨跌极性取端点色），
+     平盘或无样本时用中性带 —— 与 dapanyuntu.com 的标题带一致 */
+  function groupBand(stat) {
+    if (!stat || stat.avgPct == null || Math.abs(stat.avgPct) <= 0.05) return band('.45');
+    var redUp = (typeof STATE === 'undefined') || STATE.settings.polarity === 'redUp';
+    var rising = stat.avgPct > 0;
+    var base = (redUp ? rising : !rising) ? COLORS.up : COLORS.down;
+    return rgba(base, isLight() ? 0.17 : 0.30);
+  }
 
   function font(weight, size) {
     return weight + ' ' + size + 'px Arial,"PingFang SC","Microsoft YaHei",sans-serif';
@@ -185,9 +213,9 @@
       return;
     }
 
-    var fName = tier === 4 ? 18 : tier === 3 ? 14 : 11;
-    var fPct = tier === 4 ? 16 : tier === 3 ? 13 : 10;
-    var fPrice = tier === 4 ? 13 : 11;
+    var fName = tier === 4 ? 20 : tier === 3 ? 14 : 11;
+    var fPct = tier === 4 ? 19 : tier === 3 ? 14 : 11;
+    var fPrice = tier === 4 ? 17 : 11;
     var lines = tier === 4 ? 3 : 2;
     var totalH = fName * 1.15 + fPct * 1.15 + (lines === 3 ? fPrice * 1.15 : 0);
     var top = y + (h - totalH) / 2 + fName * 0.58;
@@ -204,7 +232,7 @@
     ctx.fillText(nm, cx, top);
     ctx.font = font('600', fPct);
     ctx.fillText(pct, cx, top + fName * 1.05);
-    if (lines === 3 && h >= 108) {
+    if (lines === 3 && h >= totalH + 12) {
       ctx.fillStyle = ink(false);
       ctx.font = font('500', fPrice);
       ctx.fillText(price, cx, top + fName * 1.05 + fPct * 1.05);
@@ -221,6 +249,14 @@
     var ty = b.y + h / 2;
 
     var stat = b.stat || {};
+    var show = statEnabled();
+    var pad = 4;
+    if (!show) {
+      ctx.fillStyle = ink(true);
+      ctx.font = font('600', 10);
+      ctx.fillText(clipText(b.name, b.w - pad * 2), b.x + pad, ty);
+      return;
+    }
     var pctTxt = (stat.avgPct == null) ? '' : fmtPct(stat.avgPct);
     var cntTxt = (stat.up == null) ? '' : ('涨' + stat.up + ' 跌' + stat.down);
     ctx.font = font('600', 9);
@@ -228,12 +264,11 @@
     ctx.font = font('700', 10);
     var pctW = pctTxt ? ctx.measureText(pctTxt).width : 0;
 
-    var pad = 4;
     var nameMax = b.w - pad * 2 - pctW - cntW - (pctW ? 5 : 0) - (cntW ? 6 : 0);
     if (nameMax < 8) {
       ctx.fillStyle = ink(true);
       ctx.font = font('600', 9);
-      ctx.fillText(clipText(b.name, b.w - 6), b.x + pad, ty);
+      ctx.fillText(clipText(b.name, b.nameMax > 0 ? nameMax : b.w - 6), b.x + pad, ty);
       return;
     }
     ctx.fillStyle = ink(true);
@@ -258,43 +293,53 @@
 
   function drawG1(b) {
     var h = b.hdr.h;
-    ctx.fillStyle = band('.45');
-    ctx.fillRect(b.x, b.y, b.w, h);
     var stat = b.stat || {};
+    ctx.fillStyle = groupBand(stat);
+    ctx.fillRect(b.x, b.y, b.w, h);
+    var show = statEnabled();
 
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
     var ty = b.y + h / 2, pad = 5;
 
-    var pctTxt = (stat.avgPct == null) ? '' : fmtPct(stat.avgPct);
-    var cntTxt = (stat.up == null) ? '' : ('涨 ' + stat.up + ' 跌 ' + stat.down);
+    /* 右侧统计顺序与站点一致：涨N 跌M · 平均涨跌 · ›（标题带可点击下钻的提示符） */
+    var pctTxt = show ? ((stat.avgPct == null) ? '' : fmtPct(stat.avgPct)) : '';
+    var cntTxt = show ? ((stat.up == null) ? '' : ('涨' + stat.up + ' 跌' + stat.down)) : '';
     ctx.font = font('600', 10);
     var cntW = cntTxt ? ctx.measureText(cntTxt).width : 0;
     ctx.font = font('700', 11);
     var pctW = pctTxt ? ctx.measureText(pctTxt).width : 0;
+    ctx.font = font('700', 13);
+    var chW = b.w > 90 ? ctx.measureText('›').width + 3 : 0;
 
-    var nameMax = b.w - pad * 2 - cntW - pctW - (cntW ? 8 : 0) - (pctW ? 8 : 0) - 4;
+    var reserve = pad * 2 + cntW + pctW + chW + (cntW ? 6 : 0) + (pctW ? 7 : 0);
+    var nameMax = b.w - reserve;
     ctx.fillStyle = ink(true);
     ctx.font = font('700', 13);
-    if (nameMax > 16) {
+    if (nameMax > 26 && b.w >= 150) {
       ctx.fillText(clipText(b.name, nameMax), b.x + pad, ty);
     } else {
-      ctx.font = font('700', 10);
-      ctx.fillText(clipText(b.name, b.w - 8), b.x + pad, ty);
+      ctx.font = font('700', 11);
+      ctx.fillText(clipText(b.name, b.w - reserve - 2), b.x + pad, ty);
     }
 
     var rx = b.x + b.w - pad;
-    if (pctW && b.w > 76) {
+    ctx.textAlign = 'right';
+    if (chW) {
+      ctx.fillStyle = ink(false);
+      ctx.font = font('700', 13);
+      ctx.fillText('›', rx, ty);
+      rx -= chW;
+    }
+    if (pctW) {
       ctx.fillStyle = pctC(stat.avgPct);
       ctx.font = font('700', 11);
-      ctx.textAlign = 'right';
       ctx.fillText(pctTxt, rx, ty);
-      rx -= pctW + 8;
+      rx -= pctW + 7;
     }
-    if (cntW && b.w > 130) {
-      ctx.fillStyle = isLight() ? 'rgba(60,70,84,.66)' : 'rgba(166,172,184,.9)';
-      ctx.font = font('600', 9);
-      ctx.textAlign = 'right';
+    if (cntW && rx - cntW > b.x + pad + 20) {
+      ctx.fillStyle = isLight() ? 'rgba(60,70,84,.78)' : 'rgba(214,218,224,.92)';
+      ctx.font = font('600', 10);
       ctx.fillText(cntTxt, rx, ty);
     }
   }
@@ -361,10 +406,11 @@
   function size() { return { w: W, h: H }; }
   function all() { return boxes; }
   function setHover(b) { hover = b; }
+  function getHover() { return hover; }
 
   window.MCV = {
     mount: mount, resize: resize, setData: setData, buildLayout: buildLayout,
     paint: paint, hitTest: hitTest, squarify: squarify,
-    size: size, all: all, setHover: setHover
+    size: size, all: all, setHover: setHover, getHover: getHover
   };
 })();

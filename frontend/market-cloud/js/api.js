@@ -31,7 +31,15 @@
           refreshAll(); renderDrawer();
         }
         break;
-      case 'focusGroup': if (p.name) drillTo(p.name, null); break;
+      case 'focusGroup':
+        /* level2 可选：带二级分组名时下钻到二级（分享链接恢复用） */
+        if (p.name) drillTo(p.name, p.level2 || null);
+        break;
+      case 'setView':
+        /* §4.14 之外的补充命令：切换 A 股快捷视图，供宿主按分享链接恢复状态 */
+        if (VIEWS.some(function (v) { return v[0] === p.view; })) switchView(p.view);
+        else { emit('onCommandAck', { name: d.name, ok: false, reason: 'unknown view' }); return; }
+        break;
       case 'resetView': resetView(); break;
       case 'exportImage': document.getElementById('B-share').click(); break;
       case 'setTheme':
@@ -42,5 +50,5 @@
     emit('onCommandAck', { name: d.name, ok: true });
   });
 
-  emit('onReady', { version: '3.0', market: STATE.market, mode: 'embedded' });
+  emit('onReady', { version: '3.1', market: STATE.market, mode: 'embedded' });
 })();

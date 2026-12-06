@@ -17,14 +17,16 @@
   window.MC_META = {
     market: 'stock', period: 'day', asOf: null, session: null, sessionText: null,
     stale: false, source: null, sourceNote: null, notice: null,
-    total: 0, legendMax: null, ok: false, error: null
+    total: 0, legendMax: null, ok: false, error: null,
+    summary: null, defaultHidden: []
   };
 
   function resetMeta(market) {
     window.MC_META = {
       market: market, period: 'day', asOf: null, session: null, sessionText: null,
       stale: false, source: null, sourceNote: null, notice: null,
-      total: 0, legendMax: null, ok: false, error: null
+      total: 0, legendMax: null, ok: false, error: null,
+      summary: null, defaultHidden: []
     };
   }
 
@@ -79,11 +81,18 @@
       notice: data.notice || null,
       total: data.total || 0,
       ok: true,
-      error: null
+      error: null,
+      summary: data.summary || null,
+      /* 默认不展示的一级分组名（后端编码形如 "etf:债券"，这里只取分组名） */
+      defaultHidden: (data.defaultHidden || data.defaultHiddenGroups || []).map(function (code) {
+        var text = String(code);
+        var index = text.indexOf(':');
+        return index >= 0 ? text.slice(index + 1) : text;
+      })
     };
     metaByMarket[ck(data.market, period, view)] = window.MC_META;
     if (data.legend && data.legend.max) window.MC_META.legendMax = data.legend.max;
-    /* MARKETS 在 demoData.js 里是 const，不会挂到 window，必须裸引用 + typeof 保护 */
+    /* MARKETS 在 js/base.js 里是 const，不会挂到 window，必须裸引用 + typeof 保护 */
     if (typeof MARKETS !== 'undefined' && MARKETS[data.market]) {
       if (data.legend && data.legend.max) MARKETS[data.market].legend = data.legend.max;
       if (data.areaUnit) MARKETS[data.market].unit = data.areaUnit;
@@ -113,7 +122,14 @@
       .then(function (data) {
         delete inflight[key];
         if (my === seq && market === STATE.market) {
-          STATE.dataState = 'default';
+          /* 空/错分离：请求成功但没有任何标的 → 空态（不是错误态）；
+             有标的才回到 default。错误态只由 catch 分支设置。 */
+          STATE.dataState = (DEMO_DATA[market] || []).length ? 'default' : 'empty';
+          /* 该市场首个快照：把后端下发的默认隐藏分组写入筛选状态，再做首帧渲染 */
+          if (STATE.pendingDefaults) {
+            STATE.pendingDefaults = false;
+            if (typeof applyDefaultHidden === 'function') applyDefaultHidden();
+          }
           if (typeof renderState === 'function') renderState();
           refreshAll();
         }
@@ -170,6 +186,73 @@
     if (STATE.selected === code && STATE.inspector !== 'hidden') renderInspector(it);
   }
 
+  /* 各视图涨跌统计（/api/market-cloud/view-stats）：整市场口径，切到成分视图后仍有效。
+     指数成分名录未缓存时后端返回 pending，这里隔几秒再取一次（最多 4 次）。 */
+  var viewStats = null, viewStatsAt = 0, viewStatsInflight = null, viewStatsRetries = 0;
+  var VIEW_STATS_TTL = 60000, VIEW_STATS_RETRY_MS = 4000, VIEW_STATS_MAX_RETRY = 4;
+
+  function loadViewStats(codes) {
+    var now = Date.now();
+    if (viewStatsInflight) return viewStatsInflight;
+    var period = (STATE.filters && STATE.filters.period) || 'day';
+    var pending = viewStats && (viewStats.pending || []).length && viewStats.period === period;
+    if (viewStats && viewStats.period === period && now - viewStatsAt < VIEW_STATS_TTL && !pending) {
+      return Promise.resolve(false);
+    }
+    if (viewStats && now - viewStatsAt < 1500) return Promise.resolve(false);
+    var url = '/api/market-cloud/view-stats?market=stock&period=' + encodeURIComponent(period);
+    if (codes && codes.length) url += '&codes=' + encodeURIComponent(codes.join(','));
+    viewStatsInflight = fetch(url, { headers: { Accept: 'application/json' } })
+      .then(function (r) { return r.json(); })
+      .then(function (body) {
+        viewStatsInflight = null; viewStatsAt = Date.now();
+        if (body.error) return false;
+        viewStats = window.MC_VIEW_STATS = body.data || null;
+        var stillPending = viewStats && (viewStats.pending || []).length;
+        viewStatsRetries = stillPending ? viewStatsRetries + 1 : 0;
+        if (stillPending && viewStatsRetries < VIEW_STATS_MAX_RETRY) {
+          setTimeout(function () { loadViewStats(codes).then(function (ok) { if (ok) refreshAll(); }); }, VIEW_STATS_RETRY_MS);
+        }
+        return true;
+      })
+      .catch(function () { viewStatsInflight = null; return false; });
+    return viewStatsInflight;
+  }
+
+  /* 同分组迷你走势（/api/market-cloud/trends）：逐批取近 20 日收盘，单只结果缓存 5 分钟。
+     返回 {code: [收盘…]}；取数失败的代码值为 null（界面显示 --）。 */
+  var trendCache = {};
+  var TREND_TTL = 300000;
+
+  function loadTrends(market, codes) {
+    var result = {};
+    var pending = [];
+    (codes || []).forEach(function (code) {
+      var hit = trendCache[market + ':' + code];
+      if (hit && Date.now() - hit.at < TREND_TTL) result[code] = hit.closes;
+      else pending.push(code);
+    });
+    if (!pending.length) return Promise.resolve(result);
+    var url = '/api/market-cloud/trends?market=' + encodeURIComponent(market) +
+      '&codes=' + encodeURIComponent(pending.join(','));
+    return fetch(url, { headers: { Accept: 'application/json' } })
+      .then(function (r) { return r.json(); })
+      .then(function (body) {
+        if (body.error) throw new Error(body.error);
+        var items = (body.data && body.data.items) || {};
+        pending.forEach(function (code) {
+          var closes = items[code] || null;
+          trendCache[market + ':' + code] = { at: Date.now(), closes: closes };
+          result[code] = closes;
+        });
+        return result;
+      })
+      .catch(function () {
+        pending.forEach(function (code) { trendCache[market + ':' + code] = { at: Date.now(), closes: null }; });
+        return result;
+      });
+  }
+
   /* 对外：切换市场/周期时按需拉取；同参数已加载过则直接用缓存，force=true 强制回源 */
   window.MC = {
     ensure: function (market, force, period, view) {
@@ -195,13 +278,16 @@
       return fetchMarket(m, true, STATE.filters.period, STATE.view).catch(function () { /* 错误态已渲染 */ });
     },
     loadItem: loadItem,
-    /* 仅 A 股接入日 K（其余市场需另接数据源，界面按空态展示） */
-    supportedKline: function (market) { return market === 'stock'; },
+    loadViewStats: loadViewStats,
+    loadTrends: loadTrends,
+    /* 除美股外各市场日 K 均已接入（东财 kline，按 secid 区分市场）；美股按空态展示 */
+    supportedKline: function (market) { return market !== 'us'; },
     meta: function () { return window.MC_META; }
   };
 
-  /* 启动：先清空 mock，避免首帧把演示数据当成实盘展示 */
+  /* 启动：先清空 mock，避免首帧把演示数据当成实盘展示；市场/视图/周期取地址栏恢复后的状态 */
   Object.keys(DEMO_DATA).forEach(function (m) { DEMO_DATA[m].length = 0; });
   resetMeta(STATE.market);
-  fetchMarket(STATE.market, false).catch(function () { /* 错误态已渲染 */ });
+  fetchMarket(STATE.market, false, STATE.filters.period, STATE.view === 'watchlist' ? 'all' : STATE.view)
+    .catch(function () { /* 错误态已渲染 */ });
 })();

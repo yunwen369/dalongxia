@@ -903,23 +903,56 @@
     };
   }
 
+  /** 分享链接带的参数（如 #/cloud?market=etf&view=hs300&l1=银行）→ 下发给云图的命令序列。
+   *
+   * 顺序有要求：setMarket 会把视图与筛选重置为默认，必须最先下发；下钻最后下发。
+   * 没有 market 参数时不重置市场，避免把用户在云图内刚切到的市场改回去。
+   */
+  function cloudCommandsFromHash() {
+    var params = hashParams();
+    var commands = [];
+    if (params.market) { commands.push({ name: "setMarket", payload: { market: params.market } }); }
+    var filters = {};
+    if (params.period) { filters.period = params.period; }
+    if (params.direction) { filters.direction = params.direction; }
+    if (Object.keys(filters).length) { commands.push({ name: "setFilters", payload: { filters: filters } }); }
+    if (params.areaMetric) { commands.push({ name: "setAreaMetric", payload: { metric: params.areaMetric } }); }
+    if (params.view) { commands.push({ name: "setView", payload: { view: params.view } }); }
+    if (params.l1) { commands.push({ name: "focusGroup", payload: { name: params.l1, level2: params.l2 || null } }); }
+    return commands;
+  }
+
+  /** 进入云图页时按视图配置与地址栏参数下发命令。 */
+  function sendCloudState(view) {
+    if (view && view.cloudCmd) { postCloud(view.cloudCmd); }
+    cloudCommandsFromHash().forEach(postCloud);
+  }
+
   /** 显示云图全幅页。 */
   function showCloud(id, view) {
     $("home-main").hidden = true;
     $("view-generic").hidden = true;
     $("view-cloud").hidden = false;
     setSideCollapsed(true);
-    postCloud(view.cloudCmd);
+    sendCloudState(view);
   }
 
-  /** 接云图上报事件（onReady / onItemClick / onItemDoubleClick / onCommandAck）。 */
+  /** 接云图上报事件（onReady / onItemClick / onItemDoubleClick / onCommandAck / onNavigate）。 */
   function bindCloudBridge() {
     window.addEventListener("message", function (event) {
       var data = event.data || {};
       if (data.source !== "market-cloud") { return; }
       if (data.name === "onReady") {
         cloudReady = true;
-        postCloud((VIEWS[currentViewId()] || {}).cloudCmd);
+        sendCloudState(VIEWS[currentViewId()] || {});
+        return;
+      }
+      if (data.name === "onNavigate") {
+        // 云图左栏「投研工具」入口：跳到宿主对应的页面（仅接受已登记的视图）
+        var target = (data.payload || {}).view;
+        if (target && Object.prototype.hasOwnProperty.call(VIEWS, target)) {
+          location.hash = "#/" + target;
+        }
         return;
       }
       if (data.name === "onCommandAck") {

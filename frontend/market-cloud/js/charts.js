@@ -37,12 +37,13 @@ function visibleItems(){
     if(d.l1&&it.l1!==d.l1)return false;
     if(d.l2&&it.l2!==d.l2)return false;
     if(f.groups.length&&f.groups.indexOf(it.l1)<0)return false;
+    /* hidden：默认不展示的一级分组（ETF 的债券 / 货币），勾选后从 hidden 移除 */
+    if(f.hidden&&f.hidden.length&&f.hidden.indexOf(it.l1)>=0)return false;
     if(f.keyword&&(it.name.indexOf(f.keyword)<0&&it.code.indexOf(f.keyword)<0))return false;
     if(f.direction==='up'&&!(it.pct>0.05))return false;
     if(f.direction==='down'&&!(it.pct< -0.05))return false;
     if(f.pctMin!=null&&it.pct<f.pctMin)return false;
     if(f.pctMax!=null&&it.pct>f.pctMax)return false;
-    if(STATE.market==='etf'&&f.hideBondCurrency&&(it.l1==='债券'||it.l1==='货币'))return false;
     return true;
   });
 }
@@ -79,7 +80,17 @@ function renderTreemap(){
   const cv=$('B-inner');if(!cv||!window.MCV)return;
   MCV.mount(cv);MCV.resize();
   const dim=MCV.size(),items=visibleItems();
-  if(!items.length){MCV.setData([]);MCV.paint();LAST_BOXES=[];renderThumb([]);return;}
+  if(!items.length){
+    MCV.setData([]);MCV.paint();LAST_BOXES=[];renderThumb([]);
+    /* 数据已到位但当前筛选无可见标的 → 空态；与「上游失败」的错误态严格区分。
+       错误态不覆盖（错误态文案要保留重试入口）。 */
+    if(STATE.dataState!=='error'&&STATE.dataState!=='empty'){
+      STATE.dataState='empty';if(typeof renderState==='function')renderState();
+    }
+    return;
+  }
+  /* 有可见标的：若此前停在空态（例如用户重置了筛选），回到默认态 */
+  if(STATE.dataState==='empty'){STATE.dataState='default';if(typeof renderState==='function')renderState();}
   for(let i=0;i<items.length;i++)items[i]._area=Math.max(areaOf(items[i]),0.0001);
   const groups=buildGroups(items);
   const boxes=MCV.buildLayout(groups,dim.w,dim.h);
@@ -128,9 +139,17 @@ function renderCrumb(){
 }
 
 /* ===================== 左栏 / 图例 / 统计 ===================== */
-/* 视图均值：仅在「A股全图」下有意义（此时本地持有全市场样本）；
-   切到成分视图后数据已被后端裁到成分内，再算其他视图会失真，故只显示当前值 */
+/* 视图均值：优先取后端 view-stats（整市场口径，切到成分视图、数据被裁到成分内之后仍然有效）；
+   后端结果缺失或周期不符时，退回本地样本估算（本地只在持有全市场样本时可靠）。 */
 function viewAvg(v){
+  var st=window.MC_VIEW_STATS;
+  if(STATE.market==='stock'&&st&&st.views&&st.period===(STATE.filters.period||'day')){
+    if(v==='watchlist')return st.watchlist?st.watchlist.avgPct:localViewAvg(v);
+    var s=st.views[v];if(s&&s.avgPct!=null)return s.avgPct;
+  }
+  return localViewAvg(v);
+}
+function localViewAvg(v){
   const all=DEMO_DATA[STATE.market];
   if(!all.length)return null;
   if(v==='watchlist'){
@@ -138,7 +157,7 @@ function viewAvg(v){
     return arr.length?summary(arr).avgPct:null;
   }
   if(v==='all')return summary(all).avgPct;
-  if(v==='hs300'||v==='a500')return null; /* 成分均值需成员名单，后端已按成分过滤，前端不再重算 */
+  if(v==='hs300'||v==='a500')return null; /* 成分均值需成员名单，由后端 view-stats 提供 */
   if(v==='sh')return summary(all.filter(it=>it.code[0]==='6')).avgPct;
   if(v==='sz')return summary(all.filter(it=>it.code[0]==='0'||it.code[0]==='3')).avgPct;
   if(v==='chinext')return summary(all.filter(it=>it.code[0]==='3')).avgPct;
@@ -146,29 +165,41 @@ function viewAvg(v){
   if(v==='bj')return summary(all.filter(it=>it.code.indexOf('920')===0||it.code[0]==='8'||it.code[0]==='4')).avgPct;
   return null;
 }
+/* A 股左栏需要每个视图的均值 → 让数据层按需取 view-stats（带节流与 pending 重试） */
+function refreshViewStats(){
+  if(STATE.market!=='stock'||!window.MC||!MC.loadViewStats)return;
+  var codes=STATE.watchlist.filter(k=>k.indexOf('stock:')===0).map(k=>k.slice(6));
+  MC.loadViewStats(codes).then(function(fresh){if(fresh)renderSide();});
+}
 function renderSide(){
   $('A-markets').innerHTML=Object.keys(MARKETS).map(k=>'<button class="mc-mkt'+(STATE.market===k?' on':'')+'" data-market="'+k+'">'+window.t('market.'+k)+'</button>').join('');
-  /* 视图列表：口径由后端下发，侧栏只做导航，不再本地重算涨跌，避免与 K 线口径不一致 */
-  const canAvg=STATE.view==='all';
+  /* 视图列表：均值由后端整市场统计下发；数据未到时留空，不拿裁剪后的样本冒充 */
   $('A-views').innerHTML=MARKETS[STATE.market].view?VIEWS.map(v=>{
     const on=STATE.view===v[0];
-    const avg=canAvg?viewAvg(v[0]):null;
-    const num=(canAvg&&avg!=null)?'<em class="num" style="color:'+pctColor(avg)+'">'+fmtPct(avg)+'</em>':'<em class="num"></em>';
+    const avg=viewAvg(v[0]);
+    const num=(avg!=null)?'<em class="num" style="color:'+pctColor(avg)+'">'+fmtPct(avg)+'</em>':'<em class="num"></em>';
     return '<button class="mc-view'+(on?' on':'')+'" data-view="'+v[0]+'"><span>'+window.t('view.'+v[0])+'</span>'+num+'</button>';
   }).join(''):'';
   const mh=$('A-metric-hint');if(mh)mh.textContent=metricLabel();
-  const n=[STATE.filters.groups.length,STATE.filters.direction!=='all',STATE.filters.pctMin!=null||STATE.filters.pctMax!=null,STATE.filters.keyword].filter(Boolean).length;
+  const n=[STATE.filters.groups.length+STATE.filters.hidden.length,STATE.filters.direction!=='all',STATE.filters.pctMin!=null||STATE.filters.pctMax!=null,STATE.filters.keyword].filter(Boolean).length;
   const badge=$('A-filter-count');
   if(badge){badge.style.display=n?'':'none';badge.textContent=n;}
   const s=summary(visibleItems());
-  $('A-cards').innerHTML='<div class="mc-card"><div class="v num" style="color:var(--up)">'+s.up+'</div><div class="l">'+window.t('sum.up')+'</div></div>'+
-    '<div class="mc-card"><div class="v num" style="color:var(--dim)">'+s.flat+'</div><div class="l">'+window.t('sum.flat')+'</div></div>'+
-    '<div class="mc-card"><div class="v num" style="color:var(--down)">'+s.down+'</div><div class="l">'+window.t('sum.down')+'</div></div>';
-  $('A-stat').innerHTML='<div class="row"><span>平均涨跌</span><b class="num" style="color:'+pctColor(s.avgPct)+'">'+fmtPct(s.avgPct)+'</b></div>'+
-    '<div class="row"><span>成交额</span><b class="num">'+fmtCap(s.turnover)+'</b></div>'+
-    '<div class="row"><span>样本</span><b class="num">'+s.count+' 只</b></div>';
-
+  /* 一个带边框统计盒（对齐站点）：上涨 / 平盘 / 下跌 三列 + 分隔线 + 成交额、较昨日同期两列 */
+  $('A-cards').innerHTML='<div class="mc-adv">'+
+    '<div><span class="u">'+window.t('sum.up')+'</span><b class="num" style="color:var(--up)">'+fmtInt(s.up)+'</b></div>'+
+    '<div><span class="f">'+window.t('sum.flat')+'</span><b class="num" style="color:var(--dim)">'+fmtInt(s.flat)+'</b></div>'+
+    '<div><span class="d">'+window.t('sum.down')+'</span><b class="num" style="color:var(--down)">'+fmtInt(s.down)+'</b></div></div>';
   const meta=window.MC_META||{};
+  const ms=meta.summary||{};
+  const diff=STATE.market==='stock'?ms.turnoverDiff:null;
+  const diffTxt=(diff==null)?'暂无 --':((ms.turnoverDiffLabel||'')+' '+fmtCap(Math.abs(diff)));
+  const noGroupFilter=!(STATE.filters.groups.length+STATE.filters.hidden.length);
+  const turn=(ms.turnover!=null&&STATE.view==='all'&&noGroupFilter)?ms.turnover:s.turnover;
+  $('A-stat').innerHTML='<div class="mc-turn">'+
+    '<div><span>成交额</span><b class="num">'+fmtCap(turn)+'</b></div>'+
+    '<div title="成交额与昨日同一时刻相比（仅 A 股提供）"><span>较昨日同期</span><b class="num">'+diffTxt+'</b></div></div>';
+
   const d=STATE.drill||{};
   $('B-title').textContent=(d.l2||d.l1||window.t('view.'+(VIEWS.find(v=>v[0]===STATE.view)||VIEWS[0])[0]))+' · '+window.t('market.'+STATE.market);
   const periodTxt={day:'当日',week:'5 日（周）',month:'20 日（月）',year:'年初至今（年）'}[STATE.filters.period]||'当日';
@@ -216,7 +247,8 @@ function renderThumb(boxes){
 
 /* =====================================================================
    检视器日 K 线（PRD §4.7 / §4.8 / F21）—— 使用本地 vendor ECharts 渲染
-   K 线 + MA5/MA10 均线 + 成交量柱；数据为演示序列，非真实行情。
+   K 线 + MA5/MA10 均线 + 成交量柱；数据来自 /api/market-cloud/item 的真实日 K
+   （A 股走 ashare 多源链路，ETF / 可转债 / 港股走东财 kline；美股未接入）。
    ===================================================================== */
 function initInspectorChart(it) {
   var box = document.getElementById('C-echarts');

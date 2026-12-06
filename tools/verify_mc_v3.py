@@ -189,9 +189,30 @@ def main() -> int:
         etf = wait_until(cdp, "(window.MC_META||{}).market==='etf' && (window.MC_META||{}).total>1500", 40)
         check("V-14 切换到 ETF 拉到 > 1500 只", etf, str(eval_js(cdp, "(window.MC_META||{}).total")))
 
-        # V-15 无 JS 异常
+        # V-15 可转债：一级=价格带（名称带区间）、二级=信用评级（本批新增）
+        eval_js(cdp, """(function(){var b=document.querySelector('[data-market="convertible"]');if(b)b.click();return true;})()""")
+        cb_ok = wait_until(cdp, "(window.MC_META||{}).market==='convertible' && (window.MC_META||{}).ok", 40)
+        cb_g1 = eval_js(cdp, "JSON.stringify((MCV.all().filter(function(b){return b.kind==='g1';})||[]).map(function(b){return b.name;}))")
+        cb_g2 = eval_js(cdp, "JSON.stringify((MCV.all().filter(function(b){return b.kind==='g2';})||[]).map(function(b){return b.name;}))")
+        g1_names = json.loads(cb_g1) if isinstance(cb_g1, str) else (cb_g1 or [])
+        g2_names = sorted(set(json.loads(cb_g2) if isinstance(cb_g2, str) else (cb_g2 or [])))
+        bands_ok = bool(g1_names) and all(("（" in n and "）" in n) or n == "无价格" for n in g1_names)
+        ratings = {"AAA", "AA+", "AA", "AA-", "A+", "A及以下", "未评级"}
+        ratings_ok = bool(g2_names) and set(g2_names).issubset(ratings)
+        check("V-16 可转债一级为价格带（名称带区间）", cb_ok and bands_ok, str(g1_names)[:120])
+        check("V-17 可转债二级为信用评级", ratings_ok, str(g2_names)[:120])
+
+        # V-18 ETF 默认隐藏债券/货币（后端 defaultHiddenGroups 驱动）
+        eval_js(cdp, """(function(){var b=document.querySelector('[data-market="etf"]');if(b)b.click();return true;})()""")
+        etf_ok = wait_until(cdp, "(window.MC_META||{}).market==='etf' && (window.MC_META||{}).ok", 40)
+        hid = eval_js(cdp, "JSON.stringify(STATE.filters.hidden||[])")
+        hid_list = json.loads(hid) if isinstance(hid, str) else (hid or [])
+        check("V-18 ETF 默认隐藏「债券/货币」两类", etf_ok and {"债券", "货币"}.issubset(set(hid_list)),
+              str(hid_list)[:120])
+
+        # V-19 无 JS 异常
         errs = eval_js(cdp, "JSON.stringify((window.__mcErrors||[]).slice(0,6))")
-        check("V-15 页面无未捕获异常", str(errs) in ("[]", "None", "null", ""), str(errs)[:200])
+        check("V-19 页面无未捕获异常", str(errs) in ("[]", "None", "null", ""), str(errs)[:200])
 
         return 0 if all(ok for _, ok, _ in RESULTS) else 1
     finally:

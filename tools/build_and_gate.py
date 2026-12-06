@@ -287,7 +287,10 @@ def deploy(target: Path) -> bool:
     src_data = PROJECT_DIR / "data"
     tgt_data = target / "data"
     tgt_data.mkdir(parents=True, exist_ok=True)
-    for name in ("yjb_token.json", "yjb_secret.json", "yjb_state.json"):
+    # ai_config.json 必须一并落位（2026-12-06 教训）：它是 DPAPI 加密的 LLM 配置，
+    # 同用户可直接复制；漏了它部署后 /api/ai/config 会 configured:false，
+    # 表现为「AI 助手不能用了」，而门禁的四项端点扫描并不覆盖 AI，容易漏到线上。
+    for name in ("yjb_token.json", "yjb_secret.json", "yjb_state.json", "ai_config.json"):
         src = src_data / name
         dst = tgt_data / name
         if not src.exists():

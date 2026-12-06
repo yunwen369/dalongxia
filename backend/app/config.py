@@ -26,8 +26,8 @@ logger = logging.getLogger(__name__)
 # 一、应用身份与服务参数（规范 §5.4 / §5.6）
 # =============================================================
 APP_NAME = "大龙虾投研工作台"  # 应用中文名，写入健康检查与窗口标题
-APP_VERSION = "3.7.5"  # 语义化版本号：3.7.5 = AI 接入修复（配置落位 + 推理模型探测）+ AI 多轮上下文修复 + 界面全面中文化（修订号批次，无新增功能模块）
-BUILD_TAG = "v3.7.5-20261120"  # 构建标识：v{APP_VERSION}-{YYYYMMDD}，写入 /api/health 的 build 字段
+APP_VERSION = "3.8.0"  # 语义化版本号：3.8.0 = 大盘云图对标补齐（转债评级分组 / 迷你走势 / 视图均值 / 真实分享导出 / 快捷键重绑 / 检视器固定 / 首屏失败与陈旧快照语义）——新增端点与交互模块，升次版本
+BUILD_TAG = "v3.8.0-20261206"  # 构建标识：v{APP_VERSION}-{YYYYMMDD}，写入 /api/health 的 build 字段
 # 版本号单一来源（规范 v7.4 §2.11 第 6 条第 2 款）：installer.nsi 的 APPVER/APPVER4/OutFile
 # 与 VERSION.txt 一律由 tools/build_and_gate.py 从本文件派生，禁止手工改 NSI 或写死版本；
 # tests/test_version_consistency.py 会在门禁中校验四处（config / NSI / VERSION / 状态文档）一致。
@@ -274,6 +274,8 @@ TTL: Dict[str, int] = {
     # 缓存太短会让每次进云图都重走一遍全市场；60 秒与 PRD §7.1 refresh 口径一致。
     "market_cloud": 60,  # 大盘云图全市场快照（1 分钟）
     "market_cloud_index": 43200,  # 指数成分名录（沪深300/中证A500，月频，12 小时）
+    "market_cloud_cb_rating": 21600,  # 可转债信用评级名录（数据中心，评级低频变动，6 小时）
+    "market_cloud_kline": 300,  # 云图日 K / 迷你走势（逐标的，5 分钟）
     "page_probe": 86400,  # 页面上下文只读探测（24 小时，原 page_context._PROBE_TTL）
     "ths_board_list": 3600,  # 同花顺行业名清单（1 小时，原 fund_combo._THS_BOARD_TTL）
 }

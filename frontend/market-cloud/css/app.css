@@ -16,15 +16,16 @@ button{cursor:pointer;border:0;background:none}
 
 /* ============================ 左栏 162px ============================ */
 .mc-side{background:var(--bg-side);border-right:1px solid var(--border);display:flex;flex-direction:column;min-width:0;overflow:hidden}
-.mc-brand{display:flex;flex-direction:column;gap:1px;padding:9px 10px 8px;flex:0 0 auto}
-.mc-brand h1{margin:0;font-size:14px;font-weight:800;letter-spacing:.3px;line-height:1.2}
+.mc-brand{display:flex;flex-direction:column;gap:1px;padding:9px 8px 9px;flex:0 0 auto}
+.mc-brand h1{margin:0;font-size:27px;font-weight:800;letter-spacing:0;line-height:1.15}
 .mc-brand span{font-size:9.5px;color:var(--faint);letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-.mc-mkts{display:flex;flex-direction:column;gap:1px;padding:0 5px 6px;flex:0 0 auto}
-.mc-mkt{height:27px;padding:0 8px;border-radius:4px;background:transparent;border-left:2px solid transparent;
-  font-size:11.5px;font-weight:600;color:var(--dim);text-align:left;white-space:nowrap;transition:.12s}
-.mc-mkt:hover{color:var(--text);background:var(--bg-card)}
-.mc-mkt.on{background:var(--bg-card);border-left-color:var(--up);color:var(--text)}
+/* 市场入口：2×2 带边框网格（对齐站点） */
+.mc-mkts{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:0 8px 9px;flex:0 0 auto}
+.mc-mkt{height:29px;padding:0 4px;border:1px solid var(--border);border-radius:4px;background:transparent;
+  font-size:11.5px;font-weight:600;color:var(--dim);text-align:center;white-space:nowrap;transition:.12s}
+.mc-mkt:hover{color:var(--text);border-color:var(--dim)}
+.mc-mkt.on{background:var(--bg-card);border-color:var(--up);color:var(--text)}
 .mc-mkt.disabled{opacity:.4;cursor:not-allowed}
 
 .mc-refresh{display:flex;align-items:center;gap:5px;padding:0 10px 6px;font-size:10px;color:var(--faint);flex:0 0 auto;border-bottom:1px solid var(--border);padding-bottom:7px}
@@ -34,12 +35,13 @@ button{cursor:pointer;border:0;background:none}
 .mc-side-scroll::-webkit-scrollbar{width:5px}
 .mc-side-scroll::-webkit-scrollbar-thumb{background:var(--track);border-radius:3px}
 
-.mc-views{display:flex;flex-direction:column;gap:0}
-.mc-view{display:flex;align-items:center;height:23px;padding:0 7px;border-radius:4px;font-size:11.5px;color:var(--dim);text-align:left;white-space:nowrap;border-left:2px solid transparent}
+/* 视图行：每行带边框，右侧为该视图的平均涨跌（后端整市场统计） */
+.mc-views{display:flex;flex-direction:column;gap:3px}
+.mc-view{display:flex;align-items:center;height:24px;padding:0 7px;border-radius:4px;font-size:11.5px;color:var(--dim);text-align:left;white-space:nowrap;border:1px solid var(--border)}
 .mc-view span{overflow:hidden;text-overflow:ellipsis}
-.mc-view em{margin-left:auto;font-style:normal;font-size:10px;color:var(--faint);min-width:38px;text-align:right}
-.mc-view:hover{background:var(--bg-card);color:var(--text)}
-.mc-view.on{background:var(--bg-card);color:var(--text);font-weight:600;border-left-color:var(--accent)}
+.mc-view em{margin-left:auto;font-style:normal;font-size:10px;min-width:44px;text-align:right}
+.mc-view:hover{border-color:var(--dim);color:var(--text)}
+.mc-view.on{background:var(--bg-card);color:var(--text);font-weight:600;border-color:var(--accent)}
 
 .mc-entry{display:flex;flex-direction:column;gap:3px;width:100%;padding:7px;margin:7px 0 0;border:1px solid var(--border);border-radius:6px;background:var(--bg-card);text-align:left;transition:.14s}
 .mc-entry:hover{border-color:var(--dim)}
@@ -51,14 +53,18 @@ button{cursor:pointer;border:0;background:none}
 .mc-kbd{margin-left:auto;border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:9.5px;line-height:14px;color:var(--dim);font-style:normal;font-weight:400}
 .mc-badge{background:var(--accent);color:#fff;border-radius:8px;padding:0 4px;font-size:9px;margin-left:2px;font-style:normal;line-height:13px}
 
-.mc-stats{padding-top:7px}
-.mc-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:3px}
-.mc-card{background:var(--bg-card);border:1px solid var(--border);border-radius:5px;padding:5px 2px;text-align:center}
-.mc-card .v{font-size:14px;font-weight:700;line-height:1.15}
-.mc-card .l{font-size:9px;color:var(--faint);margin-top:1px}
-.mc-stat{margin-top:4px;background:var(--bg-card);border:1px solid var(--border);border-radius:5px;padding:6px 7px;font-size:10px}
-.mc-stat .row{display:flex;justify-content:space-between;align-items:baseline;margin:2px 0;color:var(--faint)}
-.mc-stat .row b{color:var(--text);font-size:10.5px;font-weight:600}
+/* 一个带边框统计盒（对齐站点）：上涨/平盘/下跌 三列 + 分隔线 + 成交额、较昨日同期两列 */
+.mc-stats{padding-top:9px;border:1px solid var(--border);border-radius:6px;background:var(--bg-card);overflow:hidden}
+.mc-adv{display:grid;grid-template-columns:repeat(3,1fr);padding:7px 0 6px;border-bottom:1px solid var(--border)}
+.mc-adv div{text-align:center;min-width:0}
+.mc-adv span{display:block;font-size:11px;line-height:1.3}
+.mc-adv span.u{color:var(--up)}
+.mc-adv span.f{color:var(--dim)}
+.mc-adv span.d{color:var(--down)}
+.mc-adv b{display:block;font-size:16px;font-weight:600;line-height:1.35;color:var(--text)}
+.mc-turn{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:7px 6px 8px}
+.mc-turn div{display:flex;flex-direction:column;align-items:center;font-size:10.5px;color:var(--faint);min-width:0}
+.mc-turn b{font-size:12px;font-weight:600;color:var(--text);white-space:nowrap}
 
 .mc-source{padding:8px 2px 10px;font-size:9.5px;line-height:1.65;color:var(--faint);word-break:break-all}
 
@@ -131,24 +137,35 @@ body[data-theme="light"] .mc-thumb .mini i{border-color:rgba(0,0,0,.12);backgrou
 .mc-popover{position:absolute;width:322px;background:var(--pop);border:1px solid var(--border);border-radius:7px;
   box-shadow:0 10px 34px rgba(0,0,0,.55);z-index:40;display:none;padding:9px}
 .mc-popover.on{display:block}
-.mc-pop-h{display:flex;align-items:baseline;gap:6px}
-.mc-pop-h b{font-size:14px}
+.mc-pop-h{display:flex;align-items:baseline;gap:7px}
+.mc-pop-h b{font-size:18px;font-weight:700}
 .mc-pop-h span{color:var(--faint);font-size:10.5px}
-.mc-pop-h .pct{margin-left:auto;font-size:15px;font-weight:700}
+/* 行情摘要行：价格 · 市值 · 涨跌幅（对齐站点悬浮卡头部） */
+.mc-pop-quote{display:flex;align-items:baseline;gap:9px;margin-top:2px}
+.mc-pop-quote .price{font-size:17px;font-weight:700;color:var(--text)}
+.mc-pop-quote .cap{color:var(--faint);font-size:10.5px;white-space:nowrap}
+.mc-pop-quote .cap i{font-style:normal;margin-right:4px}
+.mc-pop-quote .cap b{color:var(--dim);font-weight:600}
+.mc-pop-quote .pct{margin-left:auto;font-size:16px;font-weight:700}
 .mc-pop-sub{display:flex;gap:10px;font-size:10.5px;color:var(--faint);margin:4px 0 7px;flex-wrap:wrap}
 .mc-pop-sub b{color:var(--text);font-weight:600}
 .mc-kline{background:rgba(127,127,127,.07);border-radius:4px;padding:3px}
 .mc-kline .kt{font-size:10px;color:var(--faint);display:flex;justify-content:space-between;padding:0 3px 2px}
-.mc-rank-tabs{display:flex;gap:2px;overflow-x:auto;margin:7px 0 3px;scrollbar-width:none}
-.mc-rank-tabs button{font-size:9.5px;padding:2px 5px;border-radius:3px;color:var(--faint);white-space:nowrap}
+.mc-kline-empty{height:118px;display:flex;align-items:center;justify-content:center;text-align:center;padding:0 12px;font-size:11px;color:var(--faint)}
+.mc-pop-hint{font-size:10.5px;color:var(--dim);margin-top:7px}
+.mc-pop-path{display:flex;justify-content:space-between;align-items:baseline;gap:8px;font-size:11.5px;color:var(--text);margin-top:4px}
+.mc-pop-path .st{color:var(--dim);font-size:10.5px;white-space:nowrap}
+.mc-rank-tabs{display:flex;gap:2px;overflow-x:auto;margin:8px 0 3px;scrollbar-width:none}
+.mc-rank-tabs button{font-size:10.5px;padding:3px 7px;border-radius:3px;color:var(--faint);white-space:nowrap}
 .mc-rank-tabs button.on{background:var(--accent);color:#fff}
-.mc-rank{height:148px;overflow-y:auto;scrollbar-width:thin}
-.mc-rank .r{display:flex;align-items:center;gap:5px;height:24px;font-size:10.5px;border-bottom:1px solid var(--border);cursor:pointer;padding:0 2px}
+.mc-rank{height:288px;max-height:calc(100vh - 560px);min-height:96px;overflow-y:auto;scrollbar-width:thin}
+.mc-rank .r{display:flex;align-items:center;gap:6px;height:26px;font-size:11.5px;border-bottom:1px solid var(--border);cursor:pointer;padding:0 3px}
 .mc-rank .r:hover,.mc-rank .r.on{background:rgba(127,127,127,.13)}
-.mc-rank .r .nm{width:74px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.mc-rank .r .sp{width:50px;height:15px}
-.mc-rank .r .v{width:50px;text-align:right;color:var(--dim)}
-.mc-rank .r .pc{width:56px;text-align:right;font-weight:600}
+.mc-rank .r .nm{width:80px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mc-rank .r .sp{width:50px;height:16px;flex:0 0 auto;display:inline-block}
+.mc-rank .r .sp.wait,.mc-rank .r .sp.none{width:50px;text-align:center;color:var(--faint);font-size:10px;line-height:16px}
+.mc-rank .r .v{width:52px;text-align:right;color:var(--dim)}
+.mc-rank .r .pc{width:58px;text-align:right;font-weight:600}
 .mc-pop-foot{margin-top:6px;padding-top:5px;border-top:1px solid var(--border);font-size:9.5px;color:var(--faint)}
 
 /* ============================ 检视器 ============================ */
@@ -158,7 +175,11 @@ body[data-theme="light"] .mc-thumb .mini i{border-color:rgba(0,0,0,.12);backgrou
   border-radius:8px;box-shadow:0 12px 40px rgba(0,0,0,.55);z-index:45;display:flex;background:var(--pop)}
 .mc-insp-h{display:flex;align-items:center;padding:9px 11px;border-bottom:1px solid var(--border)}
 .mc-insp-h b{font-size:13px}
+.mc-insp-h .pin{margin-left:8px;font-style:normal;font-size:10px;line-height:15px;color:var(--accent);border:1px solid var(--accent);border-radius:3px;padding:0 5px}
 .mc-insp-h .x{margin-left:auto;color:var(--faint);font-size:16px;line-height:1}
+/* 浮动检视器：标题栏可拖动改变位置 */
+.mc-inspector.float .mc-insp-h{cursor:move;user-select:none}
+.mc-inspector.float.drag{opacity:.96}
 .mc-insp-p{padding:10px 11px}
 .mc-insp-big{font-size:27px;font-weight:700;line-height:1.1}
 .mc-insp-metrics{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin:10px 0}
@@ -205,6 +226,21 @@ body[data-theme="light"] .mc-thumb .mini i{border-color:rgba(0,0,0,.12);backgrou
 .mc-dual input{width:70px;background:var(--bg-card);border:1px solid var(--border);border-radius:4px;padding:3px 6px;font-size:11px}
 .mc-quick{display:flex;flex-wrap:wrap;gap:3px;margin-top:5px}
 .mc-quick button{font-size:9.5px;padding:2px 6px;border:1px solid var(--border);border-radius:3px;color:var(--dim);background:var(--bg-card)}
+/* 涨跌幅滑块下方的 5 个刻度（仅标注） */
+.mc-marks{display:flex;justify-content:space-between;margin-top:2px;font-size:9px;line-height:1;color:var(--faint)}
+/* 快捷键重绑按钮 */
+.mc-hk{min-width:46px;border:1px solid var(--border);border-radius:4px;padding:3px 10px;font-size:12px;color:var(--text)}
+.mc-hk.rec{border-color:var(--accent);color:var(--accent)}
+
+/* ===================== 分享弹窗 ===================== */
+.mc-share-meta{display:flex;flex-direction:column;gap:3px;font-size:11.5px;color:var(--dim)}
+.mc-share-meta .wm{color:var(--faint);font-size:10px}
+.mc-share-preview{margin-top:9px;min-height:140px;border:1px solid var(--border);border-radius:6px;overflow:hidden;
+  display:flex;align-items:center;justify-content:center;background:var(--bg-app);color:var(--faint);font-size:11.5px}
+.mc-share-preview img{display:block;width:100%;height:auto}
+.mc-share-btns{display:flex;gap:6px;margin-top:10px}
+.mc-share-btns button{flex:1;border:1px solid var(--border);border-radius:5px;padding:9px;font-size:12px;color:var(--dim)}
+.mc-share-btns button.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
 
 /* ============================ 设置 / 帮助 / 分享 ============================ */
 .mc-drawer{position:fixed;left:0;top:0;bottom:0;width:310px;background:var(--bg-panel);border-right:1px solid var(--border);

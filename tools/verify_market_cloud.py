@@ -235,6 +235,57 @@ def main() -> int:
                 fatal = []
         check("W-18 云图内无未捕获脚本错误", not fatal, str(fatal)[:200])
 
+        # ---- 本批新增能力（真实数据下才可验证的部分）----
+        # 回到云图页（W-17 双击已跳到行情页）
+        eval_js(cdp, "(function(){var b=document.querySelector('[data-view=\"cloud\"]');if(b)b.click();return true;})()")
+        time.sleep(1.2)
+        back_ok = wait_until(cdp, frame_js("!!(w.MC_META&&w.MC_META.ok)"), 40)
+        check("W-19 返回云图并重新拉到数据", bool(back_ok))
+
+        # W-20 左栏各视图平均涨跌幅来自 /view-stats（整市场口径）
+        view_nums = eval_js(cdp, frame_js("""(function(){
+          var rows=d.querySelectorAll('#A-views .mc-view');
+          var filled=0, sample='';
+          Array.prototype.forEach.call(rows, function(r){
+            var n=r.querySelector('.num');
+            if(n && n.textContent && n.textContent.indexOf('%')>=0){filled++; if(!sample)sample=n.textContent;}
+          });
+          return JSON.stringify({rows:rows.length, filled:filled, sample:sample,
+            stats:!!(w.MC_VIEW_STATS&&w.MC_VIEW_STATS.views)});})()"""))
+        vd = json.loads(view_nums) if isinstance(view_nums, str) else (view_nums or {})
+        check("W-20 左栏视图均值来自 view-stats（≥6 行有数值）",
+              bool(vd.get("stats")) and vd.get("filled", 0) >= 6, str(view_nums)[:160])
+
+        # W-21 统计盒「较昨日同期」有真实值（放量/缩量/持平），不补零
+        diff_txt = eval_js(cdp, frame_js("""(function(){
+          var b=d.getElementById('A-stat');
+          return b?b.textContent.replace(/\\s+/g,' '):'';})()"""))
+        check("W-21 统计盒含「较昨日同期」判定",
+              "较昨日同期" in str(diff_txt)
+              and any(k in str(diff_txt) for k in ("放量", "缩量", "持平", "暂无")), str(diff_txt)[:140])
+
+        # W-22 悬浮卡迷你走势：真实 /trends 返回后画成折线（或明确 --）
+        pt2_raw = eval_js(cdp, frame_js(pt_expr))
+        if isinstance(pt2_raw, dict):
+            pt2 = pt2_raw
+        elif isinstance(pt2_raw, str) and pt2_raw.startswith("{"):
+            pt2 = json.loads(pt2_raw)
+        else:
+            pt2 = None
+        if pt2:
+            cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": pt2["x"], "y": pt2["y"], "button": "none"})
+            drew = wait_until(cdp, frame_js("""(function(){var p=d.getElementById('B-popover');
+              return !!(p&&(p.querySelector('svg.sp polyline')||p.querySelector('.sp.none')));})()"""), 25)
+            check("W-22 悬浮卡迷你走势（折线或明确 --）", drew,
+                  str(eval_js(cdp, frame_js("(function(){var p=d.getElementById('B-popover');return p?p.querySelectorAll('svg.sp').length:0;})()"))))
+        else:
+            check("W-22 悬浮卡迷你走势（折线或明确 --）", False, "未找到可悬浮方块")
+
+        # W-23 内嵌模式的分享链接指向工作台路由（而非独立页）
+        share_url = eval_js(cdp, frame_js("(typeof mcShareUrl==='function')?mcShareUrl():''"))
+        check("W-23 内嵌分享链接指向工作台 #/cloud", isinstance(share_url, str) and "#/cloud" in share_url,
+              str(share_url)[:120])
+
         # 尾帧留证（双击跳转后的工作台行情页，与云图主视图分开存）
         if args.out:
             capture(cdp, str(Path(args.out).with_name(Path(args.out).stem + "_after_jump.png")))
